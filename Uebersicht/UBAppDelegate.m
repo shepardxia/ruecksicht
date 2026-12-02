@@ -15,7 +15,6 @@
 #import "UBPreferencesController.h"
 #import "UBScreensController.h"
 #import "UBWidgetsController.h"
-#import "UBWidgetsStore.h"
 #import "UBWebSocket.h"
 #import "UBWindowsController.h"
 #import "UBMenu.h"
@@ -32,7 +31,6 @@ int const PORT = 41416;
     BOOL shuttingDown;
     BOOL keepServerAlive;
     int port;
-    UBWidgetsStore* widgetsStore;
     UBWidgetsController* widgetsController;
 }
 
@@ -45,8 +43,6 @@ int const PORT = 41416;
     // A daemon left behind by an earlier launch would still hold the port.
     system("killall -m ubersichtd");
     
-    widgetsStore = [[UBWidgetsStore alloc] init];
-
     screensController = [[UBScreensController alloc] init];
     
     windowsController = [[UBWindowsController alloc] init];
@@ -54,13 +50,12 @@ int const PORT = 41416;
     
     widgetsController = [[UBWidgetsController alloc]
         initWithMenu: statusBarMenu
-        widgets: widgetsStore
         screens: screensController
         preferences: preferences
     ];
-    [widgetsStore onChange: ^(NSDictionary* widgets) {
-        [self->widgetsController render];
-    }];
+    [UBWebSocket sharedSocket].onState = ^(NSDictionary* state) {
+        [self->widgetsController renderState:state];
+    };
     
     // make sure notifcations always show
     NSUserNotificationCenter* unc = [NSUserNotificationCenter
@@ -90,20 +85,6 @@ int const PORT = 41416;
     [self listenToWallpaperChanges];
 }
 
-- (NSDictionary*)fetchState
-{
-    NSURL *urlPath = [[self serverUrl:@"http"] URLByAppendingPathComponent: @"state/"];
-    NSData *jsonData = [NSData dataWithContentsOfURL:urlPath];
-    NSError *error = nil;
-    NSDictionary *dataDictionary = [NSJSONSerialization
-        JSONObjectWithData: jsonData
-        options: NSJSONReadingMutableContainers
-        error: &error
-    ];
-    if (error) NSLog(@"%@", error);
-    return dataDictionary;
-}
-
 - (void)startUp
 {
 
@@ -114,8 +95,7 @@ int const PORT = 41416;
         NSRange started = [output rangeOfString:@"server started on port "];
         if (started.location != NSNotFound) {
             self->port = [[output substringFromIndex:NSMaxRange(started)] intValue];
-            [[UBWebSocket sharedSocket] open:[self serverUrl:@"ws"]];
-            [self->widgetsStore reset: [self fetchState]];
+            [[UBWebSocket sharedSocket] open:[self serverUrl:@"ws"] sessionToken:[UBWebViewController sessionToken]];
             [self->screensController syncScreens];
             self->windowsController.baseUrl = [self serverUrl:@"http"];
         }
@@ -221,11 +201,18 @@ int const PORT = 41416;
         });
     };
     
+    // The token travels over a private pipe. Process arguments are visible in ps.
+    NSPipe* credentials = [NSPipe pipe];
+    task.standardInput = credentials;
+    NSString* tokenLine = [[UBWebViewController sessionToken] stringByAppendingString:@"\n"];
+    [credentials.fileHandleForWriting writeData:[tokenLine dataUsingEncoding:NSUTF8StringEncoding]];
+    [credentials.fileHandleForWriting closeFile];
+
     NSMutableArray* arguments = [@[
         @"-d", widgetPath,
         @"-p", [NSString stringWithFormat:@"%d", PORT],
         @"--public", [bundle resourcePath],
-        @"--token", [UBWebViewController sessionToken]
+        @"--token-stdin"
     ] mutableCopy];
     if (loginShell) [arguments addObject:@"--login-shell"];
 

@@ -29,14 +29,24 @@ ESBUILD="${ESBUILD:-$ROOT/server/node_modules/@esbuild/darwin-$(uname -m | sed '
   echo "no esbuild -- brew install esbuild, or npm install in server/" >&2; exit 1
 }
 
-# client.js is generated, not committed: a release tarball carries one, a fresh
-# clone does not, and an app without it loads a page that renders nothing.
-if [ ! -f "$ROOT/server/release/public/client.js" ]; then
+CLIENT="$ROOT/server/release/public/client.js"
+client_is_current() {
+  [ -s "$CLIENT" ] || return 1
+  # Release tarballs ship the client. In a checkout it must match the sources.
+  [ -e "$ROOT/.git" ] || return 0
+  local newer
+  newer=$(find "$ROOT/server/src" "$ROOT/server/client.coffee" "$ROOT/server/package.json" \
+    "$ROOT/server/package-lock.json" "$ROOT/server/.babelrc" -newer "$CLIENT" -print -quit) || return 1
+  [ -z "$newer" ]
+}
+
+if ! client_is_current; then
   command -v npm >/dev/null || {
-    echo "no client.js in server/release/public and no npm to build one" >&2; exit 1
+    echo "npm is required to rebuild client.js" >&2; exit 1
   }
   [ -d "$ROOT/server/node_modules" ] || (cd "$ROOT/server" && npm install)
   (cd "$ROOT/server" && npm run build-client)
+  [ -s "$CLIENT" ] || { echo "client build produced no JavaScript" >&2; exit 1; }
 fi
 
 rm -rf "$APP"
@@ -55,7 +65,7 @@ swift build -c release --disable-sandbox --package-path "$ROOT/core" --product u
 clang -fobjc-arc -fmodules -mmacosx-version-min=13.0 -isysroot "$SDK" \
   -I "$ROOT/Uebersicht" -I "$ROOT/Pods/SocketRocket" -I "$ROOT/Pods/SocketRocket/SocketRocket" \
   -framework Cocoa -framework WebKit -framework CoreLocation \
-  -framework IOKit -framework Security -framework SystemConfiguration \
+  -framework Security -framework SystemConfiguration \
   -Wno-deprecated-declarations -Wno-nullability-completeness \
   -include "$ROOT/Uebersicht/Uebersicht-Prefix.pch" \
   "$ROOT"/Uebersicht/*.m \

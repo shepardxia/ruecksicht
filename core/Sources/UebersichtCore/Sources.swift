@@ -45,7 +45,22 @@ public enum Sources {
     }
 
     public static func scan(_ sources: [String]) -> [Widget] {
-        sources.flatMap(widgetDirectories).flatMap(widgets).sorted { $0.id < $1.id }
+        // Saved settings, bundle URLs and command results all use this ID.
+        // Keep the first source's widget when names normalize to the same ID.
+        var byID: [String: Widget] = [:]
+        for source in sources {
+            let candidates = widgetDirectories(in: source).flatMap(widgets).sorted { $0.path < $1.path }
+            for widget in candidates {
+                if let existing = byID[widget.id] {
+                    if existing.path != widget.path {
+                        NSLog("Duplicate widget ID %@: using %@, skipping %@", widget.id, existing.path, widget.path)
+                    }
+                } else {
+                    byID[widget.id] = widget
+                }
+            }
+        }
+        return byID.values.sorted { $0.id < $1.id }
     }
 
     private static func widgetDirectories(in source: String) -> [(directory: String, workingDirectory: String)] {
@@ -64,14 +79,15 @@ public enum Sources {
         let fm = FileManager.default
         let name = (directory as NSString).lastPathComponent
         return ((try? fm.contentsOfDirectory(atPath: directory)) ?? []).compactMap { file in
-            guard sourceExtensions.contains((file as NSString).pathExtension), !file.hasSuffix(".disabled")
-            else { return nil }
+            guard sourceExtensions.contains((file as NSString).pathExtension) else { return nil }
             let full = (directory as NSString).appendingPathComponent(file)
-            let attributes = try? fm.attributesOfItem(atPath: full)
+            var info = stat()
+            guard stat(full, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+            let modified = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
             return Widget(
                 id: slug("\(name)/\(file)"),
                 path: full,
-                modified: (attributes?[.modificationDate] as? Date) ?? Date(timeIntervalSince1970: 0),
+                modified: Date(timeIntervalSince1970: modified),
                 directory: directory,
                 name: name,
                 workingDirectory: workingDirectory,

@@ -1,6 +1,5 @@
 var test = require('tape');
 var sinon = require('sinon');
-var tosource = require('tosource');
 var Widget = require('../../src/Widget.js');
 
 function makeFakeServer() {
@@ -19,6 +18,49 @@ function makeFakeServer() {
 function buildWidget(impl) {
   return Widget({implementation: impl});
 }
+
+test('a JSX widget shows its error across frames and recovers on new input', (t) => {
+  const widget = Widget({
+    id: 'clock',
+    filePath: '/widgets/clock.jsx',
+    serverDriven: true,
+    implementation: {
+      updateState(event) {
+        if (event.output === 'bad') throw new Error('invalid clock reading');
+        return {output: event.output};
+      },
+    },
+  });
+  const el = widget.create();
+  widget.receive({output: 'bad'});
+  requestAnimationFrame(() => {
+    const alert = el.querySelector('[role="alert"]');
+    t.equal(alert && alert.textContent, '/widgets/clock.jsx\ninvalid clock reading');
+    widget.receive({output: '12:30'});
+    requestAnimationFrame(() => {
+      t.equal(el.textContent, '12:30');
+      widget.destroy();
+      t.end();
+    });
+  });
+});
+
+test('a pending classic command cannot redraw a reloaded widget', (t) => {
+  let complete;
+  const instance = buildWidget({command: (callback) => { complete = callback; }});
+  const parent = document.createElement('div');
+  parent.appendChild(instance.create());
+  instance.update({
+    id: 'replacement',
+    serverDriven: true,
+    implementation: {command: () => t.fail('the daemon owns the new command')},
+  });
+  instance.receive({output: 'current'});
+  complete(null, 'stale');
+  t.equal(parent.querySelector('#replacement').textContent, 'current');
+  instance.destroy();
+  t.end();
+});
 
 test('widget creation', (t) => {
   var widget = buildWidget({ command: '', id: 'foo', css: 'background: red' });

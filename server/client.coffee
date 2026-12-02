@@ -1,11 +1,7 @@
-redux = require 'redux'
 window.$ = require 'jquery'
 
-reducer = require './src/reducer'
-listenToRemote = require './src/listen'
-sharedSocket = require './src/SharedSocket'
+connect = require './src/connect'
 render = require './src/render'
-actions = require './src/actions'
 userCssLink = null
 detectWidgetHover = require './src/detectWidgetHover'
 
@@ -27,40 +23,50 @@ window.onload = ->
 
   detectWidgetHover(contentEl);
 
-  getState (err, initialState) ->
-    bail err, 10000 if err?
-    store = redux.createStore(reducer, initialState)
-    loadWidget = (id) ->
-      fetchWidget(id).then (widgetImpl) ->
-        store.dispatch(actions.showWidget(id, widgetImpl))
-        replayOutput(id)
-    reportDrawn Object.keys(initialState.widgets).map (id) ->
-      output = firstOutput(id) if initialState.widgets[id].serverDriven
-      Promise.all([loadWidget(id), output])
+  state = null
+  draw = -> render(state, screen, contentEl)
 
-    prevState = null
-    store.subscribe ->
-      nextState = store.getState()
-      return if nextState == prevState
-      render(store.getState(), screen, contentEl, store.dispatch)
-      prevState = nextState
+  load = (widget) ->
+    fetchWidget(widget.id).then (implementation) ->
+      return unless state.widgets[widget.id] is widget
+      widget.implementation = implementation
+      draw()
+    .catch (error) ->
+      widget.loadFailed = true
+      console.error("Could not load #{widget.id}", error)
 
-    listenToRemote (action) ->
-      if action.type == 'WIDGET_WANTS_REFRESH'
-        render.rendered[action.payload]?.instance?.forceRefresh()
-      else if action.type == 'WIDGET_COMMAND_RAN'
-        latestOutput[action.payload.id] = action.payload
-        awaitingOutput[action.payload.id]?()
-        render.rendered[action.payload.id]?.instance?.receive(action.payload)
-      else if action.type == 'WIDGET_ADDED'
-        store.dispatch(action)
-        loadWidget(action.payload.id) unless action.payload.error
-      else if action.type == 'MASTER_STYLE_CHANGED'
-        reloadUserCSS()
+  firstOutput = (widget) -> new Promise (resolve) -> widget.firstOutput = resolve
+
+  applySnapshot = (snapshot) ->
+    previous = state
+    state = snapshot
+    pending = []
+    for own id, widget of state.widgets
+      old = previous?.widgets[id]
+      if old? and !old.loadFailed and old.filePath is widget.filePath and old.mtime is widget.mtime and
+          old.serverDriven is widget.serverDriven
+        state.widgets[id] = old
       else
-        store.dispatch(action)
-    sharedSocket.open("ws://#{window.location.host}")
-    render(initialState, screen, contentEl, store.dispatch)
+        if widget.serverDriven and old?.serverDriven and widget.filePath is old.filePath
+          widget.lastResult = old.lastResult
+        pending.push(load(widget))
+        pending.push(firstOutput(widget)) if !previous and widget.serverDriven
+    draw()
+    reportDrawn(pending) unless previous
+
+  connect "ws://#{window.location.host}", window.__ubToken, ({type, payload}) ->
+    switch type
+      when 'STATE' then applySnapshot(payload)
+      when 'WIDGET_WANTS_REFRESH' then render.rendered[payload]?.instance.forceRefresh()
+      when 'MASTER_STYLE_CHANGED' then reloadUserCSS()
+      when 'WIDGET_COMMAND_RAN'
+        widget = state?.widgets[payload.id]
+        return unless widget?.serverDriven
+        widget.lastResult = payload
+        widget.firstOutput?()
+        delete widget.firstOutput
+        mounted = render.rendered[payload.id]
+        mounted.instance.receive(payload) if mounted?.widget is widget
 
 # legacy
 window.uebersicht =
@@ -71,19 +77,6 @@ window.uebersicht =
 
 window.addEventListener 'contextmenu', (e) ->
   e.preventDefault()
-
-# The server sends what it already knows the moment the socket opens, before
-# any widget bundle has loaded; the result waits here for the widget.
-latestOutput = {}
-
-replayOutput = (id) ->
-  payload = latestOutput[id]
-  render.rendered[id]?.instance?.receive(payload) if payload
-
-awaitingOutput = {}
-
-firstOutput = (id) -> new Promise (resolve) ->
-  if latestOutput[id] then resolve() else awaitingOutput[id] = resolve
 
 # The app keeps the window invisible until the page reports its widgets drawn:
 # loaded, holding their first result, painted, images decoded. A widget that
@@ -104,15 +97,6 @@ reportDrawn = (widgets) ->
   Promise.race([drawn, patience]).then ->
     window.webkit?.messageHandlers.uebersicht.postMessage('ready')
 
-getState = (callback) ->
-  $.get("/state/")
-    .done((response) ->
-      # jQuery parses the body itself when the response is served as JSON, and
-      # hands back a string only when it is not.
-      state = if typeof response is 'string' then JSON.parse(response) else response
-      callback(null, state))
-    .fail((err) -> callback(err, null))
-
 fetchWidget = (id) -> new Promise (resolve, reject) ->
   scriptTag = document.createElement('SCRIPT')
   scriptTag.id = id
@@ -128,9 +112,3 @@ fetchWidget = (id) -> new Promise (resolve, reject) ->
 reloadUserCSS = ->
   href = userCssLink.href.split('?')[0]
   userCssLink.href = "#{href}?#{new Date().getTime()}"
-
-bail = (err, timeout = 0) ->
-  console.log err if err?
-  setTimeout ->
-    window.location.reload(true)
-  , timeout

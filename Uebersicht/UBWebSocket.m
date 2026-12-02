@@ -9,14 +9,14 @@
 #import "UBWebSocket.h"
 
 @implementation UBWebSocket {
-    NSMutableArray* listeners;
     NSMutableArray* queuedMessages;
     SRWebSocket* ws;
     NSURL* url;
+    NSArray<NSString*>* protocols;
 }
 
 
-+ (id)sharedSocket {
++ (instancetype)sharedSocket {
     static UBWebSocket* sharedSocket = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -28,14 +28,16 @@
 - (id)init {
 
     if (self = [super init]) {
-        listeners = [[NSMutableArray alloc] init];
         queuedMessages = [[NSMutableArray alloc] init];
     }
     return self;
 }
 
-- (void)send:(id)message
+- (void)sendAction:(NSString*)type withPayload:(id)payload
 {
+    NSData* json = [NSJSONSerialization dataWithJSONObject:@{@"type": type, @"payload": payload} options:0 error:nil];
+    NSString* message = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    if (!message) return;
     if (ws && ws.readyState == SR_OPEN) {
         [ws send:message];
     } else {
@@ -43,45 +45,44 @@
     }
 }
 
-- (void)listen:(void (^)(id))listener
+- (void)open:(NSURL*)aUrl sessionToken:(NSString*)token
 {
-    [listeners addObject:listener];
+    if (ws) return;
+    url = aUrl;
+    protocols = @[@"ws", [@"ub-token." stringByAppendingString:token]];
+    [self connect];
 }
 
-- (void)open:(NSURL*)aUrl
+- (void)connect
 {
-    if (ws) {
-        return;
-    }
-    
-    url = aUrl;
-    NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:url];
-    [request setValue:@"Rücksicht" forHTTPHeaderField:@"Origin"];
-    ws = [[SRWebSocket alloc] initWithURLRequest: request];
+    if (ws || !url) return;
+    ws = [[SRWebSocket alloc] initWithURL:url protocols:protocols];
     ws.delegate = self;
     [ws open];
 }
 
 - (void)close
 {
-    if (ws) {
-        ws.delegate = nil;
-        [ws close];
-        ws = nil;
-        url = nil;
-    }
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(connect) object:nil];
+    url = nil;
+    protocols = nil;
+    ws.delegate = nil;
+    [ws close];
+    ws = nil;
 }
 
-- (void)reopen
+- (void)disconnected:(SRWebSocket*)socket
 {
-    [self close];
-    if (url) {
-        [self open:url];
-    }
+    if (socket != ws) return;
+    ws.delegate = nil;
+    [ws close];
+    ws = nil;
+    [self performSelector:@selector(connect) withObject:nil afterDelay:0.1];
 }
 
 - (void)webSocketDidOpen:(SRWebSocket *)webSocket
 {
+    if (webSocket != ws) return;
     for (id message in queuedMessages) {
         [ws send:message];
     }
@@ -91,19 +92,17 @@
 
 - (void)webSocket:(SRWebSocket *)webSocket didReceiveMessage:(id)message
 {
-    for (void (^listener)(id) in listeners) {
-        listener(message);
+    if (webSocket != ws || ![message isKindOfClass:NSString.class]) return;
+    id event = [NSJSONSerialization JSONObjectWithData:[message dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if ([event isKindOfClass:NSDictionary.class] && [event[@"type"] isEqual:@"STATE"] &&
+        [event[@"payload"] isKindOfClass:NSDictionary.class] && self.onState) {
+        self.onState(event[@"payload"]);
     }
 }
 
 - (void)webSocket:(SRWebSocket *)webSocket didFailWithError:(NSError *)error
 {
-    [webSocket close];
-    [self
-        performSelector:@selector(reopen)
-        withObject:nil
-        afterDelay: 0.1
-    ];
+    [self disconnected:webSocket];
 }
 
 - (void)webSocket:(SRWebSocket *)webSocket
@@ -111,12 +110,7 @@
     reason:(NSString *)reason
     wasClean:(BOOL)wasClean
 {
-
-    [self
-        performSelector:@selector(reopen)
-        withObject:nil
-        afterDelay: 0.1
-    ];
+    [self disconnected:webSocket];
 }
 
 @end

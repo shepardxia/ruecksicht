@@ -5,7 +5,6 @@ const Timer = require('./Timer');
 const runShellCommand = require('./runShellCommand');
 const ReactDom = require('react-dom');
 const html = require('react').createElement;
-const ErrorDetails = require('./ErrorDetails');
 window.html = html;
 
 const defaults = {
@@ -31,26 +30,27 @@ module.exports = function VirtualDomWidget(widgetObject) {
   let contentEl;
   let commandLoop;
   let renderLoop;
-  let currentError;
+  let failed;
 
   function init(widget) {
-    currentError = widget.error ? JSON.parse(widget.error) : undefined;
+    widgetObject = widget;
+    failed = false;
     implementation = Object.create(defaults);
     Object.assign(implementation, widget.implementation || {}, {id: widget.id});
     return api;
   }
 
   function start() {
-    if (currentError) {
-      renderErrorDetails(currentError);
-      return;
-    }
     if (renderLoop) {
       renderLoop.update(renderLoop.state); // force redraw
     } else {
       renderLoop = RenderLoop(implementation.initialState, render);
     }
-    run();
+    try {
+      run();
+    } catch (err) {
+      handleError(err);
+    }
   }
 
   // `refreshFrequency` is the data cadence; motion runs on its own clock.
@@ -93,26 +93,17 @@ module.exports = function VirtualDomWidget(widgetObject) {
     dispatch({type: 'UB/COMMAND_RAN', error});
   }
 
-  const runCommandFunction = (command) => {
-    try {
-      return command.apply(implementation, [dispatch]);
-    } catch (err) {
-      handleError(err);
-    }
-  };
-
-  function execWidgetCommand() {
+  async function execWidgetCommand() {
     const {command} = implementation;
-    if (typeof command === 'function')
-      return Promise.resolve(runCommandFunction(command));
-    else if (typeof command === 'string') return runShellCommand(command);
-    else return Promise.resolve();
+    if (typeof command === 'function') return implementation.command(dispatch);
+    if (typeof command === 'string') return runShellCommand(command);
   }
 
   function dispatch(event) {
     try {
       const nextState = implementation.updateState(event, renderLoop.state);
       renderLoop.update(nextState);
+      failed = false;
       // New data revives an animation that had settled and parked itself.
       animationLoop.wake(implementation.id);
     } catch (err) {
@@ -120,13 +111,8 @@ module.exports = function VirtualDomWidget(widgetObject) {
     }
   }
 
-  function fetchErrorDetails(err) {
-    return fetch(
-      `/widgets/${widgetObject.id}?line=${err.line}&column=${err.column}`,
-    ).then((res) => res.json());
-  }
-
   function render(state) {
+    if (!contentEl || failed) return;
     try {
       ReactDom.render(implementation.render(state, dispatch), contentEl);
     } catch (err) {
@@ -135,16 +121,15 @@ module.exports = function VirtualDomWidget(widgetObject) {
   }
 
   function handleError(err) {
-    currentError = err;
+    if (!contentEl) return;
+    failed = true;
     commandLoop && commandLoop.stop();
-    fetchErrorDetails(err).then((details) => {
-      if (err !== currentError) return;
-      renderErrorDetails(Object.assign({message: err.message}, details));
-    });
-  }
-
-  function renderErrorDetails(details) {
-    ReactDom.render(html(ErrorDetails, details), contentEl);
+    console.error(widgetObject.filePath, err);
+    const message = err && err.message ? err.message : String(err);
+    ReactDom.render(html('pre', {
+      role: 'alert',
+      style: {background: '#fff', color: '#a00', padding: '20px', whiteSpace: 'pre-wrap'},
+    }, widgetObject.filePath + '\n' + message), contentEl);
   }
 
   api.create = function create() {
@@ -167,7 +152,6 @@ module.exports = function VirtualDomWidget(widgetObject) {
     }
     renderLoop = null;
     contentEl = null;
-    currentError = null;
   };
 
   api.update = function update(newImplementation) {

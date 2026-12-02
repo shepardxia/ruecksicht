@@ -11,10 +11,10 @@
 
 @interface UBWebSocket : NSObject <SRWebSocketDelegate>
 
-+ (id)sharedSocket;
-- (void)open:(NSURL*)aUrl;
++ (instancetype)sharedSocket;
+- (void)open:(NSURL*)aUrl sessionToken:(NSString*)token;
 - (void)close;
-- (void)send:(id)message;
-- (void)listen:(void (^)(id))listener;
+- (void)sendAction:(NSString*)type withPayload:(id)payload;
+@property (nonatomic, copy) void (^onState)(NSDictionary* state);
 
 @end

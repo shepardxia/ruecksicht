@@ -43,8 +43,7 @@
     NSURL* url;
 }
 
-// Minted once per launch and required by the widget server on /run/, so that
-// another local process cannot reach an endpoint that runs shell commands.
+// Shared by the app and its pages for command requests and live connections.
 + (NSString*)sessionToken
 {
     static NSString* token = nil;

@@ -28,7 +28,10 @@ Every `.jsx`, `.js` or `.coffee` file directly inside a widget directory is a
 widget; its files are served under the directory's name and its command runs
 inside it. `~/Library/Application Support/Rücksicht/widgets` is always
 registered, and `<name>.widget` folders in it work as they did in Übersicht.
-Edits apply live.
+Edits apply live. When two paths produce the same widget ID, the default
+directory takes precedence, followed by sources in registration order. Within
+one source, the first path in alphabetical order wins. The daemon logs the
+conflicting paths.
 
 Authoring: [WritingWidgets.md](WritingWidgets.md).
 

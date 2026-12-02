@@ -29,9 +29,8 @@ function isInBackground(widgetId, state) {
 function renderWidget(widget, domEl) {
   var prevRendered = rendered[widget.id];
 
-  if (prevRendered && prevRendered.widget.mtime === widget.mtime) {
-    return;
-  } else if (prevRendered) {
+  if (prevRendered && prevRendered.widget === widget) return;
+  if (prevRendered) {
     prevRendered.instance.update(widget);
     prevRendered.widget = widget;
   } else {
@@ -42,6 +41,7 @@ function renderWidget(widget, domEl) {
       widget: widget,
     };
   }
+  if (widget.lastResult) rendered[widget.id].instance.receive(widget.lastResult);
 }
 
 function destroyWidget(id) {
@@ -49,8 +49,8 @@ function destroyWidget(id) {
   delete rendered[id];
 }
 
-function render(state, screen, domEl, dispatch) {
-  const remaining = Object.keys(rendered);
+function render(state, screen, domEl) {
+  const remaining = new Set(Object.keys(rendered));
 
   for (var id in state.widgets) {
     const widget = state.widgets[id];
@@ -63,11 +63,9 @@ function render(state, screen, domEl, dispatch) {
     )
       continue;
 
-    if (widget.error || widget.implementation)
-      renderWidget(widget, domEl, dispatch);
+    if (widget.implementation) renderWidget(widget, domEl);
 
-    const idx = remaining.indexOf(widget.id);
-    if (idx > -1) remaining.splice(idx, 1);
+    remaining.delete(id);
   }
 
   remaining.forEach((obsolete) => destroyWidget(obsolete));

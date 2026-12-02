@@ -2,7 +2,7 @@
 
 const runShellCommand = require('./runShellCommand');
 
-module.exports = function runCommand(widget, callback, dispatch) {
+module.exports = function runCommand(widget, callback) {
   const {command, refreshFrequency} = widget;
 
   if (typeof command === 'function') {

@@ -16,12 +16,11 @@ public final class DirectoryWatcher {
     private let path: String
     /// A file inside `path` whose change means the set of sources changed.
     private let registry: String?
-    private let onChange: (Set<Change>) -> Void
-    private let queue = DispatchQueue(label: "ub.watch")
+    private let onChange: @MainActor (Set<Change>) -> Void
     private var pending: Set<Change> = []
     private var coalescing: DispatchWorkItem?
 
-    public init(path: String, registry: String? = nil, onChange: @escaping (Set<Change>) -> Void) {
+    public init(path: String, registry: String? = nil, onChange: @escaping @MainActor (Set<Change>) -> Void) {
         self.path = path
         self.registry = registry
         self.onChange = onChange
@@ -63,7 +62,7 @@ public final class DirectoryWatcher {
         )
 
         guard let stream else { return }
-        FSEventStreamSetDispatchQueue(stream, queue)
+        FSEventStreamSetDispatchQueue(stream, .main)
         FSEventStreamStart(stream)
     }
 
@@ -94,9 +93,9 @@ public final class DirectoryWatcher {
             guard let self else { return }
             let batch = self.pending
             self.pending = []
-            self.onChange(batch)
+            MainActor.assumeIsolated { self.onChange(batch) }
         }
         coalescing = work
-        queue.asyncAfter(deadline: .now() + 0.15, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 }

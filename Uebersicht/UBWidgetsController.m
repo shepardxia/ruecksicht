@@ -7,28 +7,27 @@
 //
 
 #import "UBWidgetsController.h"
-#import "UBWidgetsStore.h"
 #import "UBScreensController.h"
-#import "UBDispatcher.h"
+#import "UBWebSocket.h"
 #import "UBWidgetForScripting.h"
 #import "UBPreferencesController.h"
 #import "UBMenu.h"
 
 @implementation UBWidgetsController {
-    UBWidgetsStore* widgets;
+    NSDictionary* widgets;
+    NSDictionary* displaySettings;
+    NSArray<NSString*>* widgetIds;
     UBScreensController* screensController;
     UBPreferencesController* preferences;
     NSMenu* mainMenu;
     NSInteger currentIndex;
     NSImage* statusIconVisible;
     NSImage* statusIconHidden;
-    UBDispatcher* dispatcher;
 }
 
 static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
 
 - (id)initWithMenu:(NSMenu*)menu
-           widgets:(UBWidgetsStore*)theWidgets
            screens:(UBScreensController*)screens
        preferences:(UBPreferencesController*)prefs
 {
@@ -38,7 +37,6 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
     if (self) {
 
         mainMenu = menu;
-        widgets = theWidgets;
         screensController = screens;
         preferences = prefs;
         
@@ -52,7 +50,6 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
         currentIndex++;
         [menu insertItem:[NSMenuItem separatorItem] atIndex:currentIndex];
         
-        dispatcher = [[UBDispatcher alloc] init];
        
         statusIconVisible = [[NSBundle mainBundle]
             imageForResource:@"widget-status-visible"
@@ -68,24 +65,19 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
 }
 
 
-- (void)render
+- (void)renderState:(NSDictionary*)state
 {
-     for (NSMenuItem *item in [mainMenu itemArray]) {
+    widgets = state[@"widgets"];
+    displaySettings = state[@"settings"];
+    widgetIds = [widgets.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    for (NSMenuItem *item in [mainMenu itemArray]) {
         if (item.tag == WIDGET_MENU_ITEM_TAG) {
             [mainMenu removeItem: item];
         }
     }
     
-    NSString* widgetId;
-    NSString* error;
-    for (NSInteger i = widgets.sortedWidgets.count - 1; i >= 0; i--) {
-        widgetId = widgets.sortedWidgets[i];
+    for (NSString* widgetId in widgetIds.reverseObjectEnumerator) {
         [self renderWidget:widgetId inMenu:mainMenu];
-        
-        error = [widgets get:widgetId][@"error"];
-        if (error) {
-            [self notifyUser:error withTitle:@"Error"];
-        }
     }
 }
 
@@ -152,7 +144,7 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
         action: @selector(showOnMainScreen:)
         keyEquivalent: @""
     ];
-    NSDictionary* settings = [widgets getSettings:widgetId];
+    NSDictionary* settings = displaySettings[widgetId];
     [item setTarget:self];
     [item setRepresentedObject:widgetId];
     [item setState:[settings[@"showOnMainScreen"] boolValue]];
@@ -167,7 +159,7 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
         action: @selector(showOnAllScreens:)
         keyEquivalent: @""
     ];
-    NSDictionary* settings = [widgets getSettings:widgetId];
+    NSDictionary* settings = displaySettings[widgetId];
     [item setTarget:self];
     [item setRepresentedObject:widgetId];
     [item setState:[settings[@"showOnAllScreens"] boolValue]];
@@ -182,7 +174,7 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
         keyEquivalent: @""
     ];
     
-    NSDictionary* settings = [widgets getSettings:widgetId];
+    NSDictionary* settings = displaySettings[widgetId];
     [item setTarget:self];
     [item setRepresentedObject:widgetId];
     [item setState:[settings[@"hidden"] boolValue]];
@@ -193,7 +185,7 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
                              forWidget:(NSString*)widgetId
 {
     NSMenuItem* item = [[NSMenuItem alloc] init];
-    NSDictionary* settings = [widgets getSettings:widgetId];
+    NSDictionary* settings = displaySettings[widgetId];
     
     [item setTitle:@"Show on selected screens:"];
     [item setState:[settings[@"showOnSelectedScreens"] boolValue]];
@@ -209,7 +201,7 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
         action: @selector(toggleBackground:)
         keyEquivalent: @""
     ];
-    NSDictionary* settings = [widgets getSettings:widgetId];
+    NSDictionary* settings = displaySettings[widgetId];
     [item setTarget:self];
     [item setRepresentedObject:widgetId];
     [item setState: preferences.enableInteraction
@@ -227,14 +219,14 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
     NSString *title;
     NSMenuItem *newItem;
     NSString *name;
-    NSArray* widgetScreens = [widgets getSettings:widgetId][@"screens"];
+    NSArray* widgetScreens = displaySettings[widgetId][@"screens"];
     
     newItem = [NSMenuItem separatorItem];
     [menu insertItem:newItem atIndex:0];
     
     int i = 0;
     for(NSNumber* screenId in screensController.sortedScreens) {
-        name = screensController.screens[screenId];
+        name = screens[screenId];
         title = [NSString stringWithFormat:@"Show on %@", name];
         newItem = [[NSMenuItem alloc]
             initWithTitle: title
@@ -260,7 +252,7 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
 
 - (BOOL)isWidgetVisible:(NSString*)widgetId
 {
-    NSDictionary* settings = [widgets getSettings:widgetId];
+    NSDictionary* settings = displaySettings[widgetId];
     BOOL isVisible = NO;
     if ([settings[@"hidden"] boolValue]) {
         isVisible = NO;
@@ -299,8 +291,8 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
 {
     NSString* widgetId = [(NSMenuItem*)sender representedObject];
     
-    [dispatcher
-        dispatch: @"WIDGET_SET_TO_ALL_SCREENS"
+    [[UBWebSocket sharedSocket]
+        sendAction: @"WIDGET_SET_TO_ALL_SCREENS"
         withPayload: widgetId
     ];
 }
@@ -309,8 +301,8 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
 {
     NSString* widgetId = [(NSMenuItem*)sender representedObject];
     
-    [dispatcher
-        dispatch: @"WIDGET_SET_TO_MAIN_SCREEN"
+    [[UBWebSocket sharedSocket]
+        sendAction: @"WIDGET_SET_TO_MAIN_SCREEN"
         withPayload: widgetId
     ];
 }
@@ -318,11 +310,11 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
 - (void)toggleHidden:(id)sender
 {
     NSString* widgetId = [(NSMenuItem*)sender representedObject];
-    NSDictionary* settings = [widgets getSettings:widgetId];
+    NSDictionary* settings = displaySettings[widgetId];
     BOOL isHidden = [settings[@"hidden"] boolValue];
     
-    [dispatcher
-        dispatch: isHidden ? @"WIDGET_SET_TO_SHOW" : @"WIDGET_SET_TO_HIDE"
+    [[UBWebSocket sharedSocket]
+        sendAction: isHidden ? @"WIDGET_SET_TO_SHOW" : @"WIDGET_SET_TO_HIDE"
         withPayload: widgetId
     ];
 }
@@ -330,11 +322,11 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
 - (void)toggleBackground:(id)sender
 {
     NSString* widgetId = [(NSMenuItem*)sender representedObject];
-    NSDictionary* settings = [widgets getSettings:widgetId];
+    NSDictionary* settings = displaySettings[widgetId];
     BOOL inBackground = [settings[@"inBackground"] boolValue];
     
-    [dispatcher
-        dispatch: inBackground
+    [[UBWebSocket sharedSocket]
+        sendAction: inBackground
             ? @"WIDGET_SET_TO_FOREGROUND"
             : @"WIDGET_SET_TO_BACKGROUND"
         withPayload: widgetId
@@ -346,7 +338,7 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
     NSMenuItem* menuItem = (NSMenuItem*)sender;
     NSDictionary* data = [menuItem representedObject];
     NSNumber* screenId = data[@"screenId"];
-    NSDictionary* widgetSettings = [widgets getSettings:data[@"widgetId"]];
+    NSDictionary* widgetSettings = displaySettings[data[@"widgetId"]];
     NSString* message;
     
     if ([(NSArray*)widgetSettings[@"screens"] containsObject:screenId]) {
@@ -355,13 +347,8 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
         message = @"SCREEN_SELECTED_FOR_WIDGET";
     }
     
-    [dispatcher
-        dispatch: @"WIDGET_SET_TO_SELECTED_SCREENS"
-        withPayload: data[@"widgetId"]
-    ];
-
-    [dispatcher
-        dispatch: message
+    [[UBWebSocket sharedSocket]
+        sendAction: message
         withPayload: @{
             @"id": data[@"widgetId"],
             @"screenId": screenId
@@ -372,7 +359,7 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
 - (void)editWidget:(id)sender
 {
     NSString* widgetId = [(NSMenuItem*)sender representedObject];
-    NSString* filePath = [widgets get:widgetId][@"filePath"];
+    NSString* filePath = widgets[widgetId][@"filePath"];
     
     if (![[NSWorkspace sharedWorkspace] openFile:filePath]) {
         NSString* message = @"Please configure an app to edit .%@ files";
@@ -387,7 +374,7 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
 
 - (void)reloadWidget:(NSString*)widgetId
 {
-    NSString* filePath = [widgets get:widgetId][@"filePath"];
+    NSString* filePath = widgets[widgetId][@"filePath"];
     NSDictionary* attributes  = [NSDictionary
         dictionaryWithObjectsAndKeys: [NSDate date], NSFileModificationDate, nil
     ];
@@ -412,10 +399,10 @@ static NSInteger const WIDGET_MENU_ITEM_TAG = 42;
 - (NSArray*)widgetsForScripting
 {
     NSMutableArray* allWidgets = [NSMutableArray array];
-    for ( NSString* widgetId in [widgets sortedWidgets]) {
+    for (NSString* widgetId in widgetIds) {
         [allWidgets addObject: [[UBWidgetForScripting alloc]
                 initWithId: widgetId
-                andSettings: [widgets getSettings:widgetId]
+                andSettings: displaySettings[widgetId]
             ]
         ];
     }

@@ -3,7 +3,7 @@ import Foundation
 /// Runs widget commands on the server, once per widget however many screens
 /// show it. Everything the loop mutates lives here rather than in globals the
 /// timer and the file watcher would race over.
-public actor CommandLoop {
+@MainActor public final class CommandLoop {
     private struct Entry {
         let schedule: WidgetSource.Schedule
         let directory: String
@@ -15,7 +15,7 @@ public actor CommandLoop {
     private var running = Set<String>()
     private let shells: ShellPool
 
-    public init(shells: ShellPool) {
+    public nonisolated init(shells: ShellPool) {
         self.shells = shells
     }
 

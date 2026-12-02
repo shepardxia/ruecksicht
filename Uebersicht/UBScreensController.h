@@ -10,8 +10,8 @@
 
 @interface UBScreensController : NSObject
 
-@property NSMutableDictionary* screens;
-@property NSArray* sortedScreens;
+@property (nonatomic, readonly) NSDictionary<NSNumber*, NSString*>* screens;
+@property (nonatomic, readonly) NSArray<NSNumber*>* sortedScreens;
 
 - (void)syncScreens;
 

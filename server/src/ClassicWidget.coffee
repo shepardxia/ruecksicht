@@ -22,18 +22,19 @@ module.exports = ClassicWidget = (widgetObject) ->
   rendered = false
   commandLoop = null
   implementation = {}
-  currentError = null
 
   init = (widget) ->
-    currentError = if widget.error then JSON.parse(widget.error) else null
+    widgetObject = widget
     implementation = widget.implementation || {}
-    implementation.id = widget.id
+    implementation.id = widget.id if widget.id?
 
     implementation[k] ?= v for k, v of defaults
     implementation[k] ||= v for k, v of internalApi
 
     commandLoop = Timer().map (done) ->
+      target = contentEl
       runCommand implementation, (err, output) ->
+        return unless target? and target is contentEl
         redraw(err, output)
         done(implementation.refreshFrequency)
 
@@ -77,7 +78,6 @@ module.exports = ClassicWidget = (widgetObject) ->
   # starts the widget refresh cycle; a literal command the server runs is
   # pushed in through `receive` instead
   internalApi.start = start = ->
-    return redraw(currentError) if currentError
     return if widgetObject.serverDriven
     commandLoop.start()
 

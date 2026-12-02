@@ -8,16 +8,14 @@
 
 #import <Cocoa/Cocoa.h>
 @class UBScreensController;
-@class UBWidgetsStore;
 @class UBPreferencesController;
 
 @interface UBWidgetsController : NSController
 
 - (id)initWithMenu:(NSMenu*)menu
-           widgets:(UBWidgetsStore*)theWidgets
            screens:(UBScreensController*)screens
        preferences:(UBPreferencesController*)preferences;
-- (void)render;
+- (void)renderState:(NSDictionary*)state;
 - (NSArray*)widgetsForScripting;
 - (void)reloadWidget:(NSString*)widgetId;
 

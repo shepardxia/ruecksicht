@@ -178,3 +178,36 @@ test('rendering background widgets', (t) => {
   );
   t.end();
 });
+
+test('loading a different source with the same widget ID and timestamp', (t) => {
+  const before = Object.assign(buildWidget('foo'), {filePath: '/first/foo.js', mtime: 1});
+  const snapshot = {widgets: {foo: before}, settings: {}, screens: []};
+  render(snapshot, screen, domEl);
+  const node = domEl.querySelector('#foo');
+  snapshot.widgets.foo = Object.assign({}, before, {filePath: '/second/foo.js'});
+  render(snapshot, screen, domEl);
+  t.notEqual(domEl.querySelector('#foo'), node);
+  t.end();
+});
+
+test('redisplaying a hidden widget replays the last result once per mount', (t) => {
+  let renders = 0;
+  const widget = {
+    id: 'replay',
+    serverDriven: true,
+    lastResult: {output: 'current'},
+    implementation: {render(output) { renders++; return output; }},
+  };
+  const snapshot = {widgets: {replay: widget}, settings: {}, screens: []};
+  render(snapshot, screen, domEl);
+  render(snapshot, screen, domEl);
+  t.equal(renders, 1, 'unchanged widgets keep their instance');
+  snapshot.settings.replay = {hidden: true};
+  render(snapshot, screen, domEl);
+  t.equal(domEl.querySelector('#replay'), null);
+  snapshot.settings.replay = {hidden: false};
+  render(snapshot, screen, domEl);
+  t.equal(domEl.querySelector('#replay').textContent, 'current');
+  t.equal(renders, 2);
+  t.end();
+});

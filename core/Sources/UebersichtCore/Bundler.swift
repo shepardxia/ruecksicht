@@ -14,7 +14,7 @@ public final class Bundler {
     private let esbuild: String
     private let shimPath: String
     private let cacheDirectory: String
-    private var cache: [String: (source: String, modified: Date)] = [:]
+    private var cache: [String: (source: String, path: String, modified: Date)] = [:]
     private let lock = NSLock()
     private var loadedKernel: TransformKernel?
 
@@ -69,7 +69,7 @@ public final class Bundler {
 
     public func bundle(_ widget: Widget) throws -> String {
         lock.lock()
-        if let cached = cache[widget.id], cached.modified == widget.modified {
+        if let cached = cache[widget.id], cached.path == widget.path, cached.modified == widget.modified {
             lock.unlock()
             return cached.source
         }
@@ -142,7 +142,7 @@ public final class Bundler {
         }
 
         lock.lock()
-        cache[widget.id] = (source, widget.modified)
+        cache[widget.id] = (source, widget.path, widget.modified)
         lock.unlock()
         return source
     }

@@ -12,13 +12,15 @@ public final class WebSocketHub {
 
     private var clients: [ObjectIdentifier: NWConnection] = [:]
     private let lock = NSLock()
-    private let queue = DispatchQueue(label: "ub.ws")
 
-    public init() {}
+    private let onMessage: (String) -> Void
 
-    /// A client that asked for a subprotocol closes the connection unless the
-    /// server names one back, so the first requested protocol is echoed.
-    public static func acceptResponse(forKey key: String, protocols: String? = nil) -> Data {
+    public init(onMessage: @escaping (String) -> Void) {
+        self.onMessage = onMessage
+    }
+
+    /// Echo the application protocol. The session credential is only an offer.
+    public static func acceptResponse(forKey key: String, protocols: [String] = []) -> Data {
         let digest = Insecure.SHA1.hash(data: Data((key + handshakeGUID).utf8))
         let accept = Data(digest).base64EncodedString()
 
@@ -26,12 +28,7 @@ public final class WebSocketHub {
         head += "Upgrade: websocket\r\n"
         head += "Connection: Upgrade\r\n"
         head += "Sec-WebSocket-Accept: \(accept)\r\n"
-        if let chosen = protocols?
-            .split(separator: ",")
-            .first?
-            .trimmingCharacters(in: .whitespaces),
-            !chosen.isEmpty
-        {
+        if let chosen = protocols.first(where: { !$0.hasPrefix("ub-token.") }) {
             head += "Sec-WebSocket-Protocol: \(chosen)\r\n"
         }
         head += "\r\n"
@@ -70,35 +67,37 @@ public final class WebSocketHub {
     private func receive(on connection: NWConnection, buffer: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self else { return }
-            if error != nil || isComplete {
+            var accumulated = buffer
+            if let data { accumulated.append(data) }
+
+            do {
+                while let (opcode, payload, consumed) = try Self.decode(accumulated) {
+                    accumulated.removeFirst(consumed)
+                    switch opcode {
+                    case 0x1:
+                        if let text = String(data: payload, encoding: .utf8) { self.onMessage(text) }
+                    case 0x8:
+                        self.drop(connection)
+                        return
+                    case 0x9:
+                        connection.send(content: Self.encode(payload, opcode: 0xA), completion: .contentProcessed { _ in })
+                    default: break
+                    }
+                }
+            } catch {
                 self.drop(connection)
                 return
             }
 
-            var accumulated = buffer
-            if let data { accumulated.append(data) }
-
-            while let (opcode, payload, consumed) = Self.decode(accumulated) {
-                accumulated.removeFirst(consumed)
-                switch opcode {
-                case 0x1:
-                    // The page relays through the server to its siblings.
-                    if let text = String(data: payload, encoding: .utf8) {
-                        self.broadcast(text)
-                    }
-                case 0x8:
-                    self.drop(connection)
-                    return
-                case 0x9:
-                    connection.send(content: Self.encode(payload, opcode: 0xA), completion: .contentProcessed { _ in })
-                default:
-                    break
-                }
+            if isComplete || error != nil {
+                self.drop(connection)
+            } else {
+                self.receive(on: connection, buffer: accumulated)
             }
-
-            self.receive(on: connection, buffer: accumulated)
         }
     }
+
+    private enum FrameError: Error { case invalidLength }
 
     static func encode(_ text: String) -> Data {
         encode(Data(text.utf8), opcode: 0x1)
@@ -124,39 +123,30 @@ public final class WebSocketHub {
     }
 
     /// Returns nil until a whole frame has arrived.
-    static func decode(_ data: Data) -> (opcode: UInt8, payload: Data, consumed: Int)? {
+    static func decode(_ data: Data) throws -> (opcode: UInt8, payload: Data, consumed: Int)? {
         guard data.count >= 2 else { return nil }
-        let bytes = [UInt8](data)
-
-        let opcode = bytes[0] & 0x0F
-        let masked = bytes[1] & 0x80 != 0
-        var length = Int(bytes[1] & 0x7F)
+        let start = data.startIndex
+        let opcode = data[start] & 0x0F
+        let masked = data[start + 1] & 0x80 != 0
+        var length = Int(data[start + 1] & 0x7F)
         var offset = 2
 
-        if length == 126 {
-            guard bytes.count >= 4 else { return nil }
-            length = Int(bytes[2]) << 8 | Int(bytes[3])
-            offset = 4
-        } else if length == 127 {
-            guard bytes.count >= 10 else { return nil }
-            length = 0
-            for i in 2..<10 { length = length << 8 | Int(bytes[i]) }
-            offset = 10
+        if length >= 126 {
+            offset += length == 126 ? 2 : 8
+            guard data.count >= offset else { return nil }
+            let wide = data[(start + 2)..<(start + offset)].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+            guard wide <= 8 * 1024 * 1024 else { throw FrameError.invalidLength }
+            length = Int(wide)
         }
 
-        var mask = [UInt8]()
+        let maskStart = start + offset
+        if masked { offset += 4 }
+        guard data.count >= offset + length else { return nil }
+        var payload = Data(data[(start + offset)..<(start + offset + length)])
         if masked {
-            guard bytes.count >= offset + 4 else { return nil }
-            mask = Array(bytes[offset..<(offset + 4)])
-            offset += 4
+            for i in payload.indices { payload[i] ^= data[maskStart + i % 4] }
         }
 
-        guard bytes.count >= offset + length else { return nil }
-        var payload = Array(bytes[offset..<(offset + length)])
-        if masked {
-            for i in 0..<payload.count { payload[i] ^= mask[i % 4] }
-        }
-
-        return (opcode, Data(payload), offset + length)
+        return (opcode, payload, offset + length)
     }
 }
